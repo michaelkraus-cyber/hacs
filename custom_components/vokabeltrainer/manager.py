@@ -301,6 +301,7 @@ class Manager:
         mastered = sum(
             1 for word in words if states.get(word["id"], {}).get("box", 0) >= MAX_BOX
         )
+        hard = sum(1 for word in words if states.get(word["id"], {}).get("wrong", 0) > 0)
         level = level_for(progress["points_total"])
         goal = self.data["settings"]["daily_goal"]
         return {
@@ -319,6 +320,7 @@ class Manager:
             "due": due,
             "new": new,
             "mastered": mastered,
+            "hard": hard,
             "words": len(words),
         }
 
