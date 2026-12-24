@@ -1,0 +1,32 @@
+add_words:
+  fields:
+    lesson:
+      required: true
+      example: "Unit 3 – At school"
+      selector:
+        text:
+    words:
+      required: true
+      example: '[{"de": "das Haus", "en": "house"}, {"de": "gehen", "en": "(to) go"}]'
+      selector:
+        object:
+    active:
+      required: false
+      selector:
+        boolean:
+set_lesson_active:
+  fields:
+    lesson:
+      required: true
+      selector:
+        text:
+    active:
+      required: true
+      selector:
+        boolean:
+get_lessons:
+  fields:
+    lesson:
+      required: false
+      selector:
+        text:

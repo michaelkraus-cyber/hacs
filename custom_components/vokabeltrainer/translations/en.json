@@ -1,0 +1,78 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Vokabeltrainer einrichten",
+        "description": "Wer lernt, und welche Stimmen sollen benutzt werden?",
+        "data": {
+          "learners": "Lernende",
+          "foreign_language": "Fremdsprache",
+          "stt_entity": "Spracherkennung",
+          "tts_entity": "Sprachausgabe",
+          "notify_entity": "Benachrichtigung an"
+        },
+        "data_description": {
+          "learners": "Für diese Personen werden Sensoren mit dem Lernstand angelegt.",
+          "stt_entity": "Ohne Spracherkennung wird die Antwort getippt.",
+          "notify_entity": "Erhält eine Nachricht, wenn das Tagesziel erreicht oder eine Belohnung eingelöst wird."
+        }
+      }
+    },
+    "abort": {
+      "single_instance_allowed": "Der Vokabeltrainer ist bereits eingerichtet."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Vokabeltrainer",
+        "data": {
+          "learners": "Lernende",
+          "foreign_language": "Fremdsprache",
+          "stt_entity": "Spracherkennung",
+          "tts_entity": "Sprachausgabe",
+          "notify_entity": "Benachrichtigung an"
+        },
+        "data_description": {
+          "learners": "Für diese Personen werden Sensoren mit dem Lernstand angelegt.",
+          "stt_entity": "Ohne Spracherkennung wird die Antwort getippt.",
+          "notify_entity": "Erhält eine Nachricht, wenn das Tagesziel erreicht oder eine Belohnung eingelöst wird."
+        }
+      }
+    }
+  },
+  "selector": {
+    "foreign_language": {
+      "options": {
+        "en-GB": "Englisch (britisch)",
+        "en-US": "Englisch (amerikanisch)"
+      }
+    }
+  },
+  "services": {
+    "add_words": {
+      "name": "Vokabeln hinzufügen",
+      "description": "Fügt Vokabeln zu einer Lektion hinzu. Die Lektion wird angelegt, wenn es sie noch nicht gibt.",
+      "fields": {
+        "lesson": { "name": "Lektion", "description": "Name der Lektion." },
+        "words": { "name": "Vokabeln", "description": "Liste aus Einträgen mit „de“ und „en“." },
+        "active": { "name": "Zum Lernen freigeben", "description": "Ob die Lektion abgefragt wird." }
+      }
+    },
+    "set_lesson_active": {
+      "name": "Lektion freigeben oder sperren",
+      "description": "Legt fest, ob eine Lektion abgefragt wird.",
+      "fields": {
+        "lesson": { "name": "Lektion", "description": "Name der Lektion." },
+        "active": { "name": "Freigegeben", "description": "Ob die Lektion abgefragt wird." }
+      }
+    },
+    "get_lessons": {
+      "name": "Lektionen abrufen",
+      "description": "Gibt die Lektionen zurück, mit Angabe einer Lektion auch deren Vokabeln.",
+      "fields": {
+        "lesson": { "name": "Lektion", "description": "Name der Lektion, deren Vokabeln gebraucht werden." }
+      }
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "domain": "vokabeltrainer",
+  "name": "Vokabeltrainer",
+  "after_dependencies": ["stt", "tts", "person", "notify"],
+  "codeowners": ["@michaelkraus-cyber"],
+  "config_flow": true,
+  "dependencies": ["http", "frontend", "panel_custom", "websocket_api"],
+  "documentation": "https://github.com/michaelkraus-cyber/hacs",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/michaelkraus-cyber/hacs/issues",
+  "requirements": [],
+  "single_config_entry": true,
+  "version": "0.1.0"
+}
