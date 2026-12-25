@@ -25,7 +25,12 @@ from .const import (
 from .manager import Manager, VokabelError
 
 WORD = vol.Schema(
-    {vol.Optional("id"): str, vol.Required("de"): str, vol.Required("en"): str}
+    {
+        vol.Optional("id"): str,
+        vol.Required("de"): str,
+        vol.Required("en"): str,
+        vol.Optional("example"): str,
+    }
 )
 
 
@@ -114,7 +119,7 @@ def ws_overview(hass, connection, msg, manager: Manager) -> dict[str, Any]:
 @_command(
     {
         vol.Required("type"): "vokabeltrainer/session/start",
-        vol.Optional("mode", default="due"): vol.In(["due", "all", "hard"]),
+        vol.Optional("mode", default="due"): vol.In(["due", "new", "all", "hard"]),
         vol.Optional("lesson_ids"): [str],
         vol.Optional("size"): vol.All(int, vol.Range(min=1, max=50)),
     }
@@ -197,7 +202,12 @@ async def ws_admin_get(hass, connection, msg, manager: Manager) -> dict[str, Any
     words: dict[str, list[dict[str, Any]]] = {}
     for word in manager.data["words"].values():
         words.setdefault(word["lesson_id"], []).append(
-            {"id": word["id"], "de": word["de"], "en": word["en"]}
+            {
+                "id": word["id"],
+                "de": word["de"],
+                "en": word["en"],
+                "example": word.get("example", ""),
+            }
         )
     lessons = sorted(
         (
@@ -316,13 +326,15 @@ def ws_redemption_resolve(hass, connection, msg, manager: Manager) -> dict[str, 
         vol.Optional("daily_goal"): cv.positive_int,
         vol.Optional("session_size"): cv.positive_int,
         vol.Optional("direction"): str,
+        vol.Optional("new_per_day"): cv.positive_int,
+        vol.Optional("speak_examples"): bool,
     },
     admin=True,
 )
 def ws_settings_save(hass, connection, msg, manager: Manager) -> dict[str, Any]:
     """Change settings."""
     return manager.save_settings(
-        {k: v for k, v in msg.items() if k in ("daily_goal", "session_size", "direction")}
+        {k: v for k, v in msg.items() if k not in ("id", "type")}
     )
 
 

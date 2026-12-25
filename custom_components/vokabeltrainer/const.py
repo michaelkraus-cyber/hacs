@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 DOMAIN = "vokabeltrainer"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 STORAGE_KEY = DOMAIN
 STORAGE_VERSION = 1
@@ -28,9 +28,11 @@ EVENT_SESSION_FINISHED = f"{DOMAIN}_session_finished"
 EVENT_GOAL_REACHED = f"{DOMAIN}_daily_goal_reached"
 EVENT_REWARD_REDEEMED = f"{DOMAIN}_reward_redeemed"
 
-# Leitner boxes: days until a word in box N is asked again.
-BOX_INTERVALS = [0, 1, 2, 4, 7, 14]
+# Leitner boxes: days until a word in box N is asked again. A word that was
+# right five times in a row counts as mastered and then comes back rarely.
+BOX_INTERVALS = [0, 1, 2, 4, 7, 14, 30, 60, 120]
 MAX_BOX = len(BOX_INTERVALS) - 1
+MASTERED_BOX = 5
 
 POINTS_CORRECT = 10
 POINTS_REPEAT = 3
@@ -45,6 +47,8 @@ DEFAULT_SETTINGS = {
     "daily_goal": 15,
     "session_size": 10,
     "direction": "mixed",
+    "new_per_day": 5,
+    "speak_examples": True,
 }
 DIRECTIONS = ["mixed", "de_en", "en_de"]
 HISTORY_DAYS = 90

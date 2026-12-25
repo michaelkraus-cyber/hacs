@@ -21,7 +21,8 @@ _NUMBERS = {
 }
 _UMLAUTS = str.maketrans({"ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss"})
 _BRACKETS = re.compile(r"\([^)]*\)|\[[^\]]*\]")
-_SEPARATORS = re.compile(r"[;/|,]")
+_HARD_SEPARATORS = re.compile(r"[;/|→]")
+_GAP = re.compile(r"…|\.{3}")
 
 
 def lang_key(language: str) -> str:
@@ -50,15 +51,54 @@ def normalize(text: str, language: str) -> str:
     return value.strip()
 
 
+def _alternatives(expected: str) -> list[str]:
+    """Split an entry such as 'wo, wohin' into the answers it lists.
+
+    A whole sentence ('No, thank you.') keeps its commas.
+    """
+    plain = _BRACKETS.sub(" ", expected).strip()
+    is_sentence = plain.rstrip(" ,").endswith((".", "!", "?"))
+    parts = [expected]
+    for part in _HARD_SEPARATORS.split(plain):
+        parts.append(part)
+        if not is_sentence:
+            parts.extend(part.split(","))
+    # "(to) go" also counts when the bracket content is spoken.
+    parts.append(re.sub(r"[()\[\]]", " ", expected))
+    return parts
+
+
 def accepted(expected: str, language: str) -> set[str]:
     """Return every normalized form that counts as right."""
-    forms = {normalize(expected, language)}
-    for part in _SEPARATORS.split(_BRACKETS.sub(" ", expected)):
-        forms.add(normalize(part, language))
-    # "(to) go" also counts when the bracket content is spoken.
-    forms.add(normalize(re.sub(r"[()\[\]]", " ", expected), language))
+    forms = {
+        normalize(part, language)
+        for part in _alternatives(expected)
+        if not _GAP.search(part)
+    }
     forms.discard("")
     return forms
+
+
+def _patterns(expected: str, language: str) -> list[re.Pattern[str]]:
+    """Build patterns for entries with a gap, e.g. 'What does … mean?'.
+
+    The gap may be left out or filled with up to four words.
+    """
+    patterns = []
+    for part in _alternatives(expected):
+        if not _GAP.search(part):
+            continue
+        pieces = [normalize(piece, language) for piece in _GAP.split(part)]
+        if not any(pieces):
+            continue
+        regex = ""
+        for index, piece in enumerate(pieces):
+            if index:
+                regex += r"(?: \w+){0,4}"
+            if piece:
+                regex += (" " if regex else "") + re.escape(piece)
+        patterns.append(re.compile(regex.replace("  ", " ")))
+    return patterns
 
 
 def _distance(a: str, b: str) -> int:
@@ -74,13 +114,27 @@ def _distance(a: str, b: str) -> int:
     return prev[-1]
 
 
-def check(answer: str, expected: str, language: str) -> tuple[bool, bool]:
-    """Return (correct, close) for an answer."""
+def check(
+    answer: str, expected: str, language: str, also: tuple[str, ...] = ()
+) -> tuple[bool, bool]:
+    """Return (correct, close) for an answer.
+
+    `also` lists further entries that are just as right, e.g. 'have to'
+    when 'must' is asked for with the same German word.
+    """
     given = normalize(answer, language)
     if not given:
         return False, False
-    forms = accepted(expected, language)
-    if given in forms:
+    forms: set[str] = set()
+    patterns: list[re.Pattern[str]] = []
+    for entry in (expected, *also):
+        forms |= accepted(entry, language)
+        patterns += _patterns(entry, language)
+    # Spaces do not matter: "ice cream" and "icecream", "P E" and "PE".
+    squeezed = given.replace(" ", "")
+    if any(squeezed == form.replace(" ", "") for form in forms):
+        return True, False
+    if any(pattern.fullmatch(given) for pattern in patterns):
         return True, False
     close = any(len(form) >= 5 and _distance(given, form) == 1 for form in forms)
     return False, close

@@ -68,6 +68,30 @@ def answer_all(manager, session, *, wrong=()):
         ("hous", "house", "en-GB", False),
         ("", "house", "en-GB", False),
         ("the", "the", "en-GB", True),
+        # Entries as they stand in vocabulary lists.
+        ("children", "child, children", "en-GB", True),
+        ("was", "be → was, were", "en-GB", True),
+        ("has got", "have got, has got", "en-GB", True),
+        ("Freundin", "der Freund, die Freundin", "de", True),
+        ("euch", "dich, dir, euch, Sie, Ihnen", "de", True),
+        ("you", "you (als Objekt)", "en-GB", True),
+        ("Entschuldigung", "Entschuldigung! (Anrede)", "de", True),
+        ("icecream", "ice cream", "en-GB", True),
+        ("P.E.", "PE", "en-GB", True),
+        ("twenty first", "twenty-first", "en-GB", True),
+        ("o'clock", "o’clock", "en-GB", True),
+        # A whole sentence is not split at its comma.
+        ("no thank you", "No, thank you.", "en-GB", True),
+        ("no", "No, thank you.", "en-GB", False),
+        ("schön", "Schön, dich kennenzulernen.", "de", False),
+        # A gap may be left out or filled.
+        ("my name is", "My name is …", "en-GB", True),
+        ("My name is Sam", "My name is …", "en-GB", True),
+        ("name", "My name is …", "en-GB", False),
+        ("what does house mean", "What does … mean?", "en-GB", True),
+        ("what mean", "What does … mean?", "en-GB", False),
+        ("Lieber Tom", "Liebe …, / Lieber …,", "de", True),
+        ("dear", "Dear …,", "en-GB", True),
     ],
 )
 def test_check(answer, expected, lang, ok):
@@ -244,3 +268,132 @@ def test_foreign_session_is_rejected(manager):
 
 def test_levels():
     assert [level_for(p) for p in (0, 99, 100, 399, 400, 900)] == [1, 1, 2, 2, 3, 4]
+
+
+def test_equally_right_entries_are_accepted(manager):
+    manager.add_words_by_name(
+        "Unit 1", [{"de": "müssen", "en": "must"}, {"de": "müssen", "en": "have to"}], None
+    )
+    session = manager.start_session("u1")
+    card = session["cards"][0]
+    other = "have to" if manager.data["words"][card["word_id"]]["en"] == "must" else "must"
+    result = manager.answer("u1", session["session_id"], card["word_id"], other,
+                            language="en-GB")
+    assert result["correct"]
+
+
+def test_new_words_come_in_daily_portions_after_repetitions(manager, clock):
+    manager.save_settings({"daily_goal": 3, "new_per_day": 4, "session_size": 10})
+    fill(manager, 20)
+    assert manager.stats("u1")["due"] == 4
+    assert manager.stats("u1")["new"] == 20
+
+    first = manager.start_session("u1")
+    assert len(first["cards"]) == 4
+    assert all(card["is_new"] and card["intro"]["en"] for card in first["cards"])
+    # Words are introduced in the order in which they were entered.
+    assert sorted(card["intro"]["en"] for card in first["cards"]) == [
+        "word0", "word1", "word2", "word3",
+    ]
+    list(answer_all(manager, first))
+    stats = manager.stats("u1")
+    assert (stats["due"], stats["new"], stats["seen"]) == (0, 16, 4)
+    assert manager.start_session("u1")["cards"] == []
+
+    clock.next_day()
+    second = manager.start_session("u1")
+    new = [card for card in second["cards"] if card["is_new"]]
+    assert len(second["cards"]) == 8 and len(new) == 4
+    assert "intro" not in next(card for card in second["cards"] if not card["is_new"])
+
+
+def test_more_new_words_come_while_the_daily_goal_is_out_of_reach(manager):
+    manager.save_settings({"daily_goal": 6, "new_per_day": 2})
+    fill(manager, 20)
+    assert manager.stats("u1")["due"] == 6
+    session = manager.start_session("u1")
+    results = list(answer_all(manager, session))
+    assert results[-1]["goal_reached"]
+    assert manager.stats("u1")["due"] == 0
+
+
+def test_new_words_can_be_learned_ahead_on_request(manager):
+    manager.save_settings({"new_per_day": 2, "daily_goal": 2})
+    fill(manager, 8)
+    list(answer_all(manager, manager.start_session("u1")))
+    ahead = manager.start_session("u1", "new")
+    assert len(ahead["cards"]) == 6
+    assert manager.start_session("u1", "all")["cards"]  # only words seen before
+    assert all(not card["is_new"] for card in manager.start_session("u1", "all")["cards"])
+
+
+def test_new_words_follow_the_lesson_order(manager):
+    manager.save_settings({"new_per_day": 3, "daily_goal": 1, "session_size": 3})
+    for name in ("10 Tiere", "02 Familie", "01 Start"):
+        manager.add_words_by_name(name, [{"de": f"{name} {i}", "en": f"{name} en {i}"}
+                                         for i in range(3)], None)
+    session = manager.start_session("u1")
+    assert {card["lesson"] for card in session["cards"]} == {"01 Start"}
+    assert [lesson["name"] for lesson in manager.lesson_summary("u1", only_active=True)] == [
+        "01 Start", "02 Familie", "10 Tiere",
+    ]
+    summary = {lesson["name"]: lesson for lesson in manager.lesson_summary("u1", only_active=True)}
+    assert summary["01 Start"]["due"] == 3 and summary["02 Familie"]["due"] == 0
+    assert summary["10 Tiere"]["new"] == 3
+
+
+def test_a_learned_word_comes_back_rarely(manager, clock):
+    manager.save_settings({"daily_goal": 1})
+    fill(manager, 1)
+    word_id = next(iter(manager.data["words"]))
+    gaps = []
+    for _ in range(9):
+        session = manager.start_session("u1")
+        assert len(session["cards"]) == 1
+        list(answer_all(manager, session))
+        state = manager.data["progress"]["u1"]["words"][word_id]
+        gap = (datetime.fromisoformat(state["due"]) - clock.now).days + 1
+        gaps.append(gap)
+        # Not asked again before it is due.
+        clock.next_day(gap - 1)
+        assert manager.start_session("u1")["cards"] == []
+        clock.next_day(1)
+    assert gaps == [1, 2, 4, 7, 14, 30, 60, 120, 120]
+    assert manager.stats("u1")["mastered"] == 1
+
+
+def test_the_bonus_for_a_learned_word_is_paid_once(manager, clock):
+    manager.save_settings({"daily_goal": 99})
+    fill(manager, 1)
+    word_id = next(iter(manager.data["words"]))
+
+    def play(text="word0"):
+        session = manager.start_session("u1")
+        result = manager.answer("u1", session["session_id"], word_id, text, language="en-GB")
+        state = manager.data["progress"]["u1"]["words"][word_id]
+        clock.now = datetime.fromisoformat(state["due"]) + timedelta(hours=16)
+        return result
+
+    results = [play() for _ in range(5)]
+    assert [r["mastered"] for r in results] == [False, False, False, False, True]
+    assert play("falsch")["repeat"]
+    assert manager.stats("u1")["mastered"] == 0
+    again = [play() for _ in range(6)]
+    assert not any(r["mastered"] for r in again)
+    assert manager.stats("u1")["mastered"] == 1
+
+
+def test_example_sentences_are_kept_and_can_be_added_later(manager):
+    result = manager.add_words_by_name("Unit 1", [{"de": "das Regal", "en": "shelf"}], None)
+    assert result["added"] == 1
+    result = manager.add_words_by_name(
+        "Unit 1", [{"de": "das Regal", "en": "shelf", "example": "The book is on the shelf."}],
+        None,
+    )
+    assert (result["added"], result["updated"], result["skipped"]) == (0, 1, 0)
+    session = manager.start_session("u1")
+    card = session["cards"][0]
+    assert card["intro"]["example"] == "The book is on the shelf."
+    answer = manager.answer("u1", session["session_id"], card["word_id"], "shelf",
+                            language="en-GB")
+    assert answer["example"] == "The book is on the shelf."

@@ -7,7 +7,7 @@ add_words:
         text:
     words:
       required: true
-      example: '[{"de": "das Haus", "en": "house"}, {"de": "gehen", "en": "(to) go"}]'
+      example: '[{"de": "das Haus", "en": "house", "example": "This is my house."}, {"de": "gehen", "en": "(to) go"}]'
       selector:
         object:
     active:

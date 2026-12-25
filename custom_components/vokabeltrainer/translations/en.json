@@ -55,7 +55,7 @@
       "description": "Fügt Vokabeln zu einer Lektion hinzu. Die Lektion wird angelegt, wenn es sie noch nicht gibt.",
       "fields": {
         "lesson": { "name": "Lektion", "description": "Name der Lektion." },
-        "words": { "name": "Vokabeln", "description": "Liste aus Einträgen mit „de“ und „en“." },
+        "words": { "name": "Vokabeln", "description": "Liste aus Einträgen mit „de“ und „en“, auf Wunsch mit Beispielsatz in „example“." },
         "active": { "name": "Zum Lernen freigeben", "description": "Ob die Lektion abgefragt wird." }
       }
     },

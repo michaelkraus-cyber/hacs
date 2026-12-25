@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import date, datetime, timedelta
 import math
 import random
+import re
 from typing import Any
 import uuid
 
@@ -15,6 +16,7 @@ from .const import (
     DEFAULT_SETTINGS,
     DIRECTIONS,
     HISTORY_DAYS,
+    MASTERED_BOX,
     MAX_BOX,
     POINTS_CORRECT,
     POINTS_EXTRA,
@@ -45,6 +47,11 @@ def empty_data() -> dict[str, Any]:
         "redemptions": [],
         "settings": dict(DEFAULT_SETTINGS),
     }
+
+
+def _natural(text: str) -> list[Any]:
+    """Sort key that puts 'Unit 2' before 'Unit 10'."""
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text.lower())]
 
 
 def level_for(points_total: int) -> int:
@@ -108,7 +115,7 @@ class Manager:
         key = self.today().isoformat()
         history = progress["history"]
         if key not in history:
-            history[key] = {"correct": 0, "wrong": 0, "points": 0}
+            history[key] = {"correct": 0, "wrong": 0, "points": 0, "new": 0}
             limit = (self.today() - timedelta(days=HISTORY_DAYS)).isoformat()
             for old in [day for day in history if day < limit]:
                 del history[old]
@@ -142,6 +149,44 @@ class Manager:
             and lesson["active"]
             and (not lesson_ids or word["lesson_id"] in lesson_ids)
         ]
+
+    def _new_left(self, progress: dict[str, Any]) -> int:
+        """How many more new words may be introduced today.
+
+        The daily share, and more only while repetitions alone are too few
+        to reach the daily goal.
+        """
+        settings = self.data["settings"]
+        today = progress["history"].get(self.today().isoformat(), {})
+        share = settings["new_per_day"] - today.get("new", 0)
+        states = progress["words"]
+        reviews = sum(
+            1
+            for word in self._active_words()
+            if word["id"] in states and self._is_due(states[word["id"]])
+        )
+        to_goal = settings["daily_goal"] - today.get("correct", 0) - reviews
+        return max(share, to_goal, 0)
+
+    def _new_words(
+        self, states: dict[str, Any], lesson_ids: list[str] | None = None
+    ) -> list[dict[str, Any]]:
+        """Words never asked, in the order in which they are introduced.
+
+        The lesson created last comes first, so words from the current
+        school unit are not stuck behind an older backlog. Lessons created
+        on the same day follow their names, words the order of entry.
+        """
+        lessons = self.data["lessons"]
+
+        def rank(lesson_id: str) -> tuple:
+            lesson = lessons[lesson_id]
+            day = date.fromisoformat(lesson["created"][:10]).toordinal()
+            return (-day, _natural(lesson["name"]))
+
+        fresh = [w for w in self._active_words(lesson_ids) if w["id"] not in states]
+        fresh.sort(key=lambda word: rank(word["lesson_id"]))
+        return fresh
 
     # ------------------------------------------------------------------ lessons
 
@@ -209,7 +254,7 @@ class Manager:
             raise VokabelError("Lektion nicht gefunden.")
         store = self.data["words"]
         existing = {
-            (w["de"].strip().lower(), w["en"].strip().lower())
+            (w["de"].strip().lower(), w["en"].strip().lower()): w
             for w in store.values()
             if w["lesson_id"] == lesson_id
         }
@@ -217,6 +262,9 @@ class Manager:
         for item in words:
             german = str(item.get("de", "")).strip()
             english = str(item.get("en", "")).strip()
+            example = item.get("example")
+            if example is not None:
+                example = str(example).strip()
             if not german or not english:
                 skipped += 1
                 continue
@@ -227,21 +275,30 @@ class Manager:
                     skipped += 1
                     continue
                 word["de"], word["en"] = german, english
+                if example is not None:
+                    word["example"] = example
                 updated += 1
                 continue
             key = (german.lower(), english.lower())
             if key in existing:
-                skipped += 1
+                # Known word: only an example sentence can still be added.
+                known = existing[key]
+                if example and known.get("example") != example:
+                    known["example"] = example
+                    updated += 1
+                else:
+                    skipped += 1
                 continue
-            existing.add(key)
             new_id = _new_id()
             store[new_id] = {
                 "id": new_id,
                 "lesson_id": lesson_id,
                 "de": german,
                 "en": english,
+                "example": example or "",
                 "created": self._now().isoformat(timespec="seconds"),
             }
+            existing[key] = store[new_id]
             added += 1
         self._changed()
         return {"added": added, "updated": updated, "skipped": skipped}
@@ -285,6 +342,10 @@ class Manager:
             if changes["direction"] not in DIRECTIONS:
                 raise VokabelError("Unbekannte Abfragerichtung.")
             settings["direction"] = changes["direction"]
+        if "new_per_day" in changes:
+            settings["new_per_day"] = max(0, min(100, int(changes["new_per_day"])))
+        if "speak_examples" in changes:
+            settings["speak_examples"] = bool(changes["speak_examples"])
         self._changed()
         return settings
 
@@ -296,10 +357,16 @@ class Manager:
         today = progress["history"].get(self.today().isoformat(), {})
         words = self._active_words()
         states = progress["words"]
-        due = sum(1 for word in words if self._is_due(states.get(word["id"])))
+        reviews = sum(
+            1 for word in words if word["id"] in states and self._is_due(states[word["id"]])
+        )
         new = sum(1 for word in words if word["id"] not in states)
+        new_today = min(new, self._new_left(progress))
+        due = reviews + new_today
         mastered = sum(
-            1 for word in words if states.get(word["id"], {}).get("box", 0) >= MAX_BOX
+            1
+            for word in words
+            if states.get(word["id"], {}).get("box", 0) >= MASTERED_BOX
         )
         hard = sum(1 for word in words if states.get(word["id"], {}).get("wrong", 0) > 0)
         level = level_for(progress["points_total"])
@@ -318,7 +385,10 @@ class Manager:
             "daily_goal": goal,
             "goal_reached": progress.get("last_goal_day") == self.today().isoformat(),
             "due": due,
+            "reviews": reviews,
             "new": new,
+            "new_today": new_today,
+            "seen": len(words) - new,
             "mastered": mastered,
             "hard": hard,
             "words": len(words),
@@ -326,7 +396,12 @@ class Manager:
 
     def lesson_summary(self, user_id: str, *, only_active: bool) -> list[dict[str, Any]]:
         """Return the lessons with the learner's progress in each."""
-        states = self._progress(user_id)["words"]
+        progress = self._progress(user_id)
+        states = progress["words"]
+        # Today's new words go to the lessons that are next in line.
+        new_today: dict[str, int] = {}
+        for word in self._new_words(states)[: self._new_left(progress)]:
+            new_today[word["lesson_id"]] = new_today.get(word["lesson_id"], 0) + 1
         result = []
         for lesson in self.data["lessons"].values():
             if only_active and not lesson["active"]:
@@ -334,7 +409,12 @@ class Manager:
             words = [
                 w for w in self.data["words"].values() if w["lesson_id"] == lesson["id"]
             ]
-            boxes = [states.get(w["id"], {}).get("box", 0) for w in words]
+            boxes = [
+                min(states.get(w["id"], {}).get("box", 0), MASTERED_BOX) for w in words
+            ]
+            reviews = sum(
+                1 for w in words if w["id"] in states and self._is_due(states[w["id"]])
+            )
             result.append(
                 {
                     "id": lesson["id"],
@@ -342,14 +422,21 @@ class Manager:
                     "active": lesson["active"],
                     "created": lesson["created"],
                     "words": len(words),
-                    "due": sum(1 for w in words if self._is_due(states.get(w["id"]))),
-                    "mastered": sum(1 for box in boxes if box >= MAX_BOX),
-                    "progress": round(sum(boxes) / (len(boxes) * MAX_BOX), 3)
+                    "new": sum(1 for w in words if w["id"] not in states),
+                    "due": reviews
+                    + (new_today.get(lesson["id"], 0) if lesson["active"] else 0),
+                    "mastered": sum(1 for box in boxes if box >= MASTERED_BOX),
+                    "progress": round(sum(boxes) / (len(boxes) * MASTERED_BOX), 3)
                     if boxes
                     else 0,
                 }
             )
-        result.sort(key=lambda item: item["created"], reverse=True)
+        result.sort(
+            key=lambda item: (
+                -date.fromisoformat(item["created"][:10]).toordinal(),
+                _natural(item["name"]),
+            )
+        )
         return result
 
     def history(self, user_id: str, days: int = 14) -> list[dict[str, Any]]:
@@ -358,7 +445,12 @@ class Manager:
         result = []
         for offset in range(days - 1, -1, -1):
             day = (self.today() - timedelta(days=offset)).isoformat()
-            result.append({"day": day, **{"correct": 0, "wrong": 0, "points": 0, **history.get(day, {})}})
+            result.append(
+                {
+                    "day": day,
+                    **{"correct": 0, "wrong": 0, "points": 0, "new": 0, **history.get(day, {})},
+                }
+            )
         return result
 
     def hardest_words(self, user_id: str, limit: int = 15) -> list[dict[str, Any]]:
@@ -392,18 +484,24 @@ class Manager:
     ) -> dict[str, Any]:
         """Pick the words for a round of questions."""
         size = size or self.data["settings"]["session_size"]
-        states = self._progress(user_id)["words"]
+        progress = self._progress(user_id)
+        states = progress["words"]
         words = self._active_words(lesson_ids)
-
-        def due_key(word: dict[str, Any]) -> tuple:
-            state = states.get(word["id"])
-            # Words learned before come first, the longest overdue first.
-            return (0, state["due"], state["box"]) if state else (1, word["created"], "")
+        seen = [w for w in words if w["id"] in states]
 
         if mode == "due":
+            # Repetitions first, the longest overdue first, then today's
+            # share of new words.
             pool = sorted(
-                (w for w in words if self._is_due(states.get(w["id"]))), key=due_key
+                (w for w in seen if self._is_due(states[w["id"]])),
+                key=lambda w: (states[w["id"]]["due"], states[w["id"]]["box"]),
             )[:size]
+            room = min(size - len(pool), self._new_left(progress))
+            if room > 0:
+                pool += self._new_words(states, lesson_ids)[:room]
+        elif mode == "new":
+            # Asked for on purpose: more new words than the daily share.
+            pool = self._new_words(states, lesson_ids)[:size]
         elif mode == "hard":
             pool = sorted(
                 (w for w in words if states.get(w["id"], {}).get("wrong", 0) > 0),
@@ -412,9 +510,9 @@ class Manager:
                 ),
             )[:size]
         elif mode == "all":
-            pool = list(words)
+            pool = list(seen)
             self._rng.shuffle(pool)
-            pool.sort(key=lambda w: not self._is_due(states.get(w["id"])))
+            pool.sort(key=lambda w: not self._is_due(states[w["id"]]))
             pool = pool[:size]
         else:
             raise VokabelError("Unbekannte Übungsart.")
@@ -424,15 +522,21 @@ class Manager:
         cards = []
         for word in pool:
             way = direction if direction != "mixed" else self._rng.choice(("de_en", "en_de"))
-            cards.append(
-                {
-                    "word_id": word["id"],
-                    "direction": way,
-                    "prompt": word["de"] if way == "de_en" else word["en"],
-                    "lesson": self.data["lessons"][word["lesson_id"]]["name"],
-                    "is_new": word["id"] not in states,
+            card = {
+                "word_id": word["id"],
+                "direction": way,
+                "prompt": word["de"] if way == "de_en" else word["en"],
+                "lesson": self.data["lessons"][word["lesson_id"]]["name"],
+                "is_new": word["id"] not in states,
+            }
+            if card["is_new"]:
+                # A new word is shown before it is asked.
+                card["intro"] = {
+                    "de": word["de"],
+                    "en": word["en"],
+                    "example": word.get("example", ""),
                 }
-            )
+            cards.append(card)
 
         session_id = _new_id()
         # One open session per learner is enough.
@@ -473,13 +577,23 @@ class Manager:
             raise VokabelError("Diese Vokabel gehört nicht zur Runde.")
 
         to_foreign = card["direction"] == "de_en"
-        expected = word["en"] if to_foreign else word["de"]
-        correct, close = check(text, expected, language if to_foreign else "de")
+        asked, wanted = ("de", "en") if to_foreign else ("en", "de")
+        expected = word[wanted]
+        # Another entry with the very same question is just as right:
+        # "müssen" may be answered with "must" or "have to".
+        question = word[asked].strip().casefold()
+        also = tuple(
+            other[wanted]
+            for other in self._active_words()
+            if other["id"] != word_id and other[asked].strip().casefold() == question
+        )
+        correct, close = check(text, expected, language if to_foreign else "de", also)
         result: dict[str, Any] = {
             "correct": correct,
             "close": close,
             "recorded": correct or final,
             "expected": expected,
+            "example": word.get("example", ""),
             "heard": text,
             "points": 0,
             "repeat": False,
@@ -488,6 +602,7 @@ class Manager:
         }
         if not result["recorded"]:
             result["expected"] = None
+            result["example"] = ""
             return result
         if word_id in session["done"]:
             # Already answered correctly in this round: nothing to record.
@@ -500,11 +615,12 @@ class Manager:
         first_try = word_id not in session["tries"]
         session["tries"][word_id] = session["tries"].get(word_id, 0) + 1
         was_due = self._is_due(state)
-        if state is None:
-            state = states[word_id] = {"box": 0, "due": "", "correct": 0, "wrong": 0}
         today = self.today()
         tomorrow = (today + timedelta(days=1)).isoformat()
         day = self._day(progress)
+        if state is None:
+            state = states[word_id] = {"box": 0, "due": "", "correct": 0, "wrong": 0}
+            day["new"] = day.get("new", 0) + 1
         points = 0
 
         if correct:
@@ -516,12 +632,14 @@ class Manager:
                 state["due"] = tomorrow
             elif was_due:
                 points = POINTS_CORRECT
-                was_mastered = state["box"] >= MAX_BOX
+                was_mastered = state.get("mastered", state["box"] >= MASTERED_BOX)
                 state["box"] = min(state["box"] + 1, MAX_BOX)
                 state["due"] = (
                     today + timedelta(days=BOX_INTERVALS[state["box"]])
                 ).isoformat()
-                if state["box"] >= MAX_BOX and not was_mastered:
+                if state["box"] >= MASTERED_BOX and not was_mastered:
+                    # The bonus is paid once per word, not again after a slip.
+                    state["mastered"] = True
                     points += POINTS_MASTERED
                     result["mastered"] = True
             else:

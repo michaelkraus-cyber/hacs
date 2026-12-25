@@ -190,6 +190,13 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--v
 .feedback.bad .verdict { color: var(--vt-bad); }
 .plus { background: var(--vt-gold); color: #fff; border-radius: 99px; padding: 2px 10px; font-size: 0.95rem; font-weight: 700; }
 .solution { font-size: 1.7rem; font-weight: 700; overflow-wrap: anywhere; }
+.meaning { font-size: 1.3rem; font-weight: 600; overflow-wrap: anywhere; }
+.example { font-style: italic; color: var(--vt-muted); overflow-wrap: anywhere; }
+.example::before { content: "„"; }
+.example::after { content: "“"; }
+.card .word .sentence { grid-column: 1 / -1; font-size: 0.88rem; padding-block: 6px; margin-bottom: 6px; }
+.check { flex-direction: row; align-items: center; gap: 10px; cursor: pointer; }
+.check input { width: 22px; height: 22px; flex: none; accent-color: var(--vt-accent); }
 .extra { font-weight: 600; color: var(--vt-gold); }
 .feedback .btn { margin-top: 8px; }
 

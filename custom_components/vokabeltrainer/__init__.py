@@ -61,7 +61,15 @@ ADD_WORDS_SCHEMA = vol.Schema(
         vol.Required("lesson"): cv.string,
         vol.Required("words"): vol.All(
             cv.ensure_list,
-            [vol.Schema({vol.Required("de"): cv.string, vol.Required("en"): cv.string})],
+            [
+                vol.Schema(
+                    {
+                        vol.Required("de"): cv.string,
+                        vol.Required("en"): cv.string,
+                        vol.Optional("example"): cv.string,
+                    }
+                )
+            ],
         ),
         vol.Optional("active"): cv.boolean,
     }
@@ -124,6 +132,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         for lesson in manager.data["lessons"].values():
             words = [
                 {"de": w["de"], "en": w["en"]}
+                | ({"example": w["example"]} if w.get("example") else {})
                 for w in manager.data["words"].values()
                 if w["lesson_id"] == lesson["id"]
             ]

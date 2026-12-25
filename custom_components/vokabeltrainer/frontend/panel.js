@@ -39,16 +39,32 @@ const dateLabel = (iso) =>
   new Date(iso).toLocaleDateString("de-DE", { day: "numeric", month: "short" });
 
 // One pair per line: "deutsch = englisch", also with ; | tab or a spaced dash.
+// A third part after another "=" or tab is the example sentence.
 export function parsePairs(text) {
   const pairs = [];
   for (const line of text.split(/\r?\n/)) {
     const match = line.match(/^(.+?)\s*(?:=|;|\||\t|\s[–—-]\s)\s*(.+)$/);
-    if (match && match[1].trim() && match[2].trim()) {
-      pairs.push({ de: match[1].trim(), en: match[2].trim() });
-    }
+    if (!match || !match[1].trim() || !match[2].trim()) continue;
+    const [en, ...rest] = match[2].split(/\s*(?:=|\t)\s*/);
+    const pair = { de: match[1].trim(), en: en.trim() };
+    if (!pair.en) continue;
+    const example = rest.join(" ").trim();
+    if (example) pair.example = example;
+    pairs.push(pair);
   }
   return pairs;
 }
+
+// What is read aloud: no bracket notes, no gap marks, first alternative only.
+const speakable = (text) =>
+  String(text || "")
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, " ")
+    .split(/[;/|]/)[0]
+    .replace(/→/g, ",")
+    .replace(/…|\.{3}/g, " ")
+    .replace(/\s+/g, " ")
+    .replace(/\s+([,.!?])/g, "$1")
+    .trim();
 
 class VokabeltrainerPanel extends HTMLElement {
   constructor() {
@@ -241,11 +257,13 @@ class VokabeltrainerPanel extends HTMLElement {
   promptParts(card) {
     const native = this.overview.speech.native_language;
     if (card.direction === "de_en") {
-      return [{ text: `Was heißt auf Englisch: ${card.prompt}?`, lang: native }];
+      // German notes in brackets are read out: "sie (Mehrzahl)".
+      const prompt = card.prompt.replace(/→/g, ",").replace(/…|\.{3}/g, " ").replace(/\s+/g, " ").trim();
+      return [{ text: `Was heißt auf Englisch: ${prompt}?`, lang: native }];
     }
     return [
       { text: "Was heißt auf Deutsch:", lang: native },
-      { text: card.prompt, lang: this.langFor(card, "prompt") },
+      { text: speakable(card.prompt), lang: this.langFor(card, "prompt") },
     ];
   }
 
@@ -257,18 +275,50 @@ class VokabeltrainerPanel extends HTMLElement {
     session.retries = 0;
     session.hint = "";
     session.feedback = null;
-    this.render();
     const card = session.queue[0];
+    if (card.intro && !card.introduced) {
+      // A new word is shown and read out before it is asked.
+      session.phase = "intro";
+      this.render();
+      if (this.sound) await this.speech.say(this.introParts(card));
+      return;
+    }
+    this.render();
     if (this.sound) await this.speech.say(this.promptParts(card));
     if (turn !== this.turn || this.session !== session) return;
     if (this.autoListen && this.sound && !session.typing && session.phase === "ask") this.listen();
+  }
+
+  introParts(card) {
+    const { native_language: native, foreign_language: foreign } = this.overview.speech;
+    const parts = [
+      { text: speakable(card.intro.en), lang: foreign },
+      { text: speakable(card.intro.de), lang: native },
+    ];
+    if (card.intro.example && this.overview.settings.speak_examples) {
+      parts.push({ text: card.intro.example, lang: foreign });
+    }
+    return parts.filter((part) => part.text);
+  }
+
+  act_introNext() {
+    const session = this.session;
+    if (!session || session.phase !== "intro") return;
+    this.speech.unlock();
+    this.speech.stopSpeaking();
+    // Ask the word a few cards later, not straight after showing it.
+    const card = session.queue.shift();
+    card.introduced = true;
+    session.queue.splice(Math.min(3, session.queue.length), 0, card);
+    this.ask();
   }
 
   act_replay() {
     const session = this.session;
     if (!session || session.phase === "listening") return;
     this.speech.unlock();
-    this.speech.say(this.promptParts(session.queue[0]));
+    const card = session.queue[0];
+    this.speech.say(session.phase === "intro" ? this.introParts(card) : this.promptParts(card));
   }
 
   act_mic() {
@@ -384,20 +434,25 @@ class VokabeltrainerPanel extends HTMLElement {
     const answerLang = this.langFor(card, "answer");
     if (this.sound) {
       const parts = result.correct
-        ? [{ text: result.expected.split(/[;/|]/)[0], lang: answerLang }]
+        ? [{ text: speakable(result.expected), lang: answerLang }]
         : [
             { text: "Richtig ist:", lang: this.overview.speech.native_language },
-            { text: result.expected.split(/[;/|]/)[0], lang: answerLang },
+            { text: speakable(result.expected), lang: answerLang },
           ];
+      if (result.example && this.overview.settings.speak_examples) {
+        parts.push({ text: result.example, lang: this.overview.speech.foreign_language });
+      }
       await new Promise((resolve) => setTimeout(resolve, 350));
       if (turn !== this.turn) return;
-      await this.speech.say(parts);
+      await this.speech.say(parts.filter((part) => part.text));
     }
     if (turn !== this.turn || this.session !== session) return;
     if (result.correct && !result.goal_reached) {
+      // Without sound the example sentence needs time to be read.
+      const pause = this.sound ? 500 : result.example ? 2600 : 1100;
       setTimeout(() => {
         if (turn === this.turn && this.session === session) this.act_next();
-      }, this.sound ? 500 : 1100);
+      }, pause);
     }
   }
 
@@ -433,6 +488,11 @@ class VokabeltrainerPanel extends HTMLElement {
       return;
     }
     this.confirm("Runde beenden? Deine Punkte bleiben erhalten.", "Beenden", () => this.finish());
+  }
+
+  act_allLessons() {
+    this.allLessons = true;
+    this.render();
   }
 
   act_sound() {
@@ -519,11 +579,16 @@ class VokabeltrainerPanel extends HTMLElement {
     const row = el.closest(".word");
     const de = row.querySelector('[name="de"]').value.trim();
     const en = row.querySelector('[name="en"]').value.trim();
+    const example = row.querySelector('[name="example"]').value.trim();
     if (!de || !en) {
-      this.toast("Beide Felder müssen ausgefüllt sein.", true);
+      this.toast("Deutsch und Englisch müssen ausgefüllt sein.", true);
       return;
     }
-    this.adminCall("words/save", { lesson_id: data.lesson, words: [{ id: data.id, de, en }] }, "Gespeichert.");
+    this.adminCall(
+      "words/save",
+      { lesson_id: data.lesson, words: [{ id: data.id, de, en, example }] },
+      "Gespeichert.",
+    );
   }
 
   act_deleteWord(data) {
@@ -533,9 +598,10 @@ class VokabeltrainerPanel extends HTMLElement {
   async submit_addWord(form, el) {
     const de = String(form.get("de") || "").trim();
     const en = String(form.get("en") || "").trim();
+    const example = String(form.get("example") || "").trim();
     if (!de || !en) return;
     el.reset();
-    await this.adminCall("words/save", { lesson_id: this.openLesson, words: [{ de, en }] });
+    await this.adminCall("words/save", { lesson_id: this.openLesson, words: [{ de, en, example }] });
     const first = this.shadowRoot.querySelector('form[data-submit="addWord"] [name="de"]');
     if (first) first.focus();
   }
@@ -551,6 +617,7 @@ class VokabeltrainerPanel extends HTMLElement {
       el.reset();
       this.toast(
         `${plural(result.added, "Vokabel", "Vokabeln")} hinzugefügt` +
+          (result.updated ? `, ${result.updated} ergänzt` : "") +
           (result.skipped ? `, ${result.skipped} schon vorhanden.` : "."),
       );
     }
@@ -587,7 +654,9 @@ class VokabeltrainerPanel extends HTMLElement {
       {
         daily_goal: parseInt(form.get("daily_goal"), 10) || 1,
         session_size: parseInt(form.get("session_size"), 10) || 3,
+        new_per_day: Math.max(0, parseInt(form.get("new_per_day"), 10) || 0),
         direction: form.get("direction"),
+        speak_examples: form.get("speak_examples") === "on",
       },
       "Gespeichert.",
     );
@@ -664,12 +733,39 @@ class VokabeltrainerPanel extends HTMLElement {
         this.overview.is_admin ? "Lege unter „Eltern“ die erste Lektion an." : "Bitte deine Eltern, welche einzutragen."
       }</div>`;
     } else if (stats.due) {
+      const waiting =
+        stats.reviews && stats.new_today
+          ? `${plural(stats.reviews, "Wiederholung", "Wiederholungen")} und ${plural(stats.new_today, "neues Wort", "neue Wörter")}`
+          : stats.new_today
+            ? `${plural(stats.new_today, "neues Wort wartet", "neue Wörter warten")} auf dich`
+            : `${plural(stats.reviews, "Vokabel wartet", "Vokabeln warten")} auf dich`;
       cta = `<button class="btn primary big" data-act="start" data-mode="due">
-        <span>Jetzt lernen</span><small>${plural(stats.due, "Vokabel wartet", "Vokabeln warten")} auf dich</small></button>`;
+        <span>Jetzt lernen</span><small>${waiting}</small></button>`;
     } else {
-      cta = `<div class="card notice good"><strong>Für heute ist alles gelernt.</strong> Morgen warten neue Wiederholungen.</div>
-        <button class="btn secondary big" data-act="start" data-mode="all"><span>Extra üben</span><small>bringt 2 Punkte pro Vokabel</small></button>`;
+      cta = `<div class="card notice good"><strong>Für heute ist alles gelernt.</strong> Morgen geht es weiter.</div>
+        ${stats.new ? `<button class="btn secondary big" data-act="start" data-mode="new"><span>Noch mehr neue Wörter</span><small>${plural(stats.new, "Wort hast", "Wörter hast")} du noch nicht gelernt</small></button>` : ""}
+        ${stats.seen ? `<button class="btn ${stats.new ? "ghost wide" : "secondary big"}" data-act="start" data-mode="all"><span>Extra üben</span>${stats.new ? "" : "<small>bringt 2 Punkte pro Vokabel</small>"}</button>` : ""}`;
     }
+    // Lessons in progress first; untouched ones can be opened on demand.
+    const begun = lessons.filter((lesson) => lesson.due || lesson.new < lesson.words);
+    const untouched = lessons.filter((lesson) => !begun.includes(lesson));
+    const shown = this.allLessons || !begun.length ? lessons : begun;
+    const lessonButton = (lesson) => {
+      const mode = lesson.due ? "due" : lesson.new ? "new" : "all";
+      const badge = lesson.due
+        ? `<span class="badge">${lesson.due} fällig</span>`
+        : lesson.new === lesson.words
+          ? '<span class="badge calm">neu</span>'
+          : lesson.new
+            ? `<span class="badge calm">${lesson.new} neu</span>`
+            : '<span class="badge calm">erledigt</span>';
+      return `<button class="lesson" data-act="start" data-mode="${mode}" data-lesson="${lesson.id}">
+        <span class="grow"><strong>${esc(lesson.name)}</strong>
+          <span class="meter thin"><i style="width:${lesson.progress * 100}%"></i></span>
+          <small class="muted">${plural(lesson.words, "Vokabel", "Vokabeln")} · ${lesson.mastered} sicher</small></span>
+        ${badge}
+      </button>`;
+    };
     const maxDay = Math.max(stats.daily_goal, ...history.map((day) => day.correct));
     return `<main class="page">
       <section class="hero">
@@ -686,22 +782,18 @@ class VokabeltrainerPanel extends HTMLElement {
       <section class="stats">
         <div class="stat"><b>${stats.points}</b><span>Punkte</span></div>
         <div class="stat"><b>${stats.streak}</b><span>${stats.streak === 1 ? "Tag" : "Tage"} in Folge</span></div>
-        <div class="stat"><b>${stats.mastered}</b><span>sicher gelernt</span></div>
+        <div class="stat"><b>${stats.mastered}</b><span>von ${stats.words} sicher gelernt</span></div>
       </section>
       ${cta}
       ${stats.hard ? '<button class="btn ghost wide" data-act="start" data-mode="hard">Schwierige Wörter üben</button>' : ""}
       ${
         lessons.length
-          ? `<h2>Deine Lektionen</h2><div class="list">${lessons
-              .map(
-                (lesson) => `<button class="lesson" data-act="start" data-mode="${lesson.due ? "due" : "all"}" data-lesson="${lesson.id}">
-                  <span class="grow"><strong>${esc(lesson.name)}</strong>
-                    <span class="meter thin"><i style="width:${lesson.progress * 100}%"></i></span>
-                    <small class="muted">${plural(lesson.words, "Vokabel", "Vokabeln")} · ${lesson.mastered} sicher</small></span>
-                  ${lesson.due ? `<span class="badge">${lesson.due} fällig</span>` : '<span class="badge calm">erledigt</span>'}
-                </button>`,
-              )
-              .join("")}</div>`
+          ? `<h2>Deine Lektionen</h2><div class="list">${shown.map(lessonButton).join("")}</div>
+             ${
+               shown.length < lessons.length
+                 ? `<button class="btn ghost wide" data-act="allLessons">${plural(untouched.length, "weitere Lektion", "weitere Lektionen")} zeigen</button>`
+                 : ""
+             }`
           : ""
       }
       <h2>Deine Woche</h2>
@@ -721,6 +813,28 @@ class VokabeltrainerPanel extends HTMLElement {
     const toForeign = card.direction === "de_en";
     const share = session.done / session.total;
     let area;
+    if (session.phase === "intro") {
+      const intro = card.intro;
+      return `<main class="page session">
+        <div class="row top">
+          <button class="iconbtn" data-act="quit" aria-label="Runde beenden">${icon("cross")}</button>
+          <div class="meter grow" role="progressbar" aria-label="Fortschritt" aria-valuenow="${session.done}" aria-valuemin="0" aria-valuemax="${session.total}"><i style="width:${share * 100}%"></i></div>
+          <span class="count">${session.done}/${session.total}</span>
+          <button class="iconbtn" data-act="sound" aria-label="${this.sound ? "Ton ausschalten" : "Ton einschalten"}">${icon(this.sound ? "speaker" : "mute")}</button>
+        </div>
+        <section class="question intro">
+          <p class="muted">Neues Wort – präg es dir ein</p>
+          <p class="word" lang="en">${esc(intro.en)}</p>
+          <p class="meaning" lang="de">${esc(intro.de)}</p>
+          ${intro.example ? `<p class="example" lang="en">${esc(intro.example)}</p>` : ""}
+          ${this.speech.canSpeak ? `<button class="btn ghost" data-act="replay">${icon("speaker")} Anhören</button>` : ""}
+        </section>
+        <div class="answer">
+          <button class="btn primary wide" data-act="introNext" data-autofocus>Weiter</button>
+          <p class="center muted small">Gleich wirst du danach gefragt.</p>
+        </div>
+      </main>`;
+    }
     if (session.phase === "feedback") {
       const extras = [];
       if (feedback.mastered) extras.push("Sicher gelernt! +20");
@@ -735,6 +849,7 @@ class VokabeltrainerPanel extends HTMLElement {
                ${feedback.heard ? `<p class="muted small">Deine Antwort: ${esc(feedback.heard)}${feedback.close ? " – fast!" : ""}</p>` : ""}
                ${feedback.repeat ? '<p class="muted small">Das Wort kommt gleich noch einmal.</p>' : ""}`
         }
+        ${feedback.example ? `<p class="example" lang="en">${esc(feedback.example)}</p>` : ""}
         ${extras.map((text) => `<p class="extra">${text}</p>`).join("")}
         <button class="btn primary wide" data-act="next" data-autofocus>${session.queue.length ? "Weiter" : "Fertig"}</button>
       </div>`;
@@ -815,7 +930,7 @@ class VokabeltrainerPanel extends HTMLElement {
             : `Noch ${plural(Math.max(0, stats.daily_goal - stats.today_correct), "richtige Antwort", "richtige Antworten")} bis zum Tagesziel.`
         }</p>
       </section>
-      ${stats.due ? `<button class="btn primary big" data-act="start" data-mode="due"><span>Weiterlernen</span><small>${plural(stats.due, "Vokabel", "Vokabeln")} noch fällig</small></button>` : ""}
+      ${stats.due ? `<button class="btn primary big" data-act="start" data-mode="due"><span>Weiterlernen</span><small>${plural(stats.due, "Vokabel wartet", "Vokabeln warten")} heute noch</small></button>` : ""}
       <button class="btn ${stats.due ? "ghost" : "primary"} wide" data-act="nav" data-view="home">Zur Übersicht</button>
     </main>`;
   }
@@ -921,6 +1036,7 @@ class VokabeltrainerPanel extends HTMLElement {
               <input name="de" type="text" value="${esc(word.de)}" aria-label="Deutsch" data-change="word" data-id="${word.id}" data-lesson="${lesson.id}" data-focus="de-${word.id}">
               <input name="en" type="text" value="${esc(word.en)}" aria-label="Englisch" lang="en" autocapitalize="off" data-change="word" data-id="${word.id}" data-lesson="${lesson.id}" data-focus="en-${word.id}">
               <button class="iconbtn" data-act="deleteWord" data-id="${word.id}" aria-label="${esc(word.de)} löschen">${icon("trash")}</button>
+              <input name="example" class="sentence" type="text" value="${esc(word.example)}" placeholder="Beispielsatz (optional)" aria-label="Beispielsatz zu ${esc(word.de)}" lang="en" data-change="word" data-id="${word.id}" data-lesson="${lesson.id}" data-focus="ex-${word.id}">
             </div>`,
           )
           .join("")}
@@ -928,12 +1044,13 @@ class VokabeltrainerPanel extends HTMLElement {
           <input name="de" type="text" placeholder="deutsch" aria-label="Neues Wort auf Deutsch" data-focus="add-de" autocomplete="off">
           <input name="en" type="text" placeholder="englisch" aria-label="Neues Wort auf Englisch" lang="en" autocapitalize="off" data-focus="add-en" autocomplete="off">
           <button class="iconbtn solid" type="submit" aria-label="Vokabel hinzufügen">${icon("plus")}</button>
+          <input name="example" class="sentence" type="text" placeholder="Beispielsatz (optional)" aria-label="Beispielsatz zum neuen Wort" lang="en" data-focus="add-ex" autocomplete="off">
         </form>
         <p class="muted small">Mehrere richtige Antworten mit Semikolon trennen, z. B. „colour; color“. Zusätze in Klammern werden nicht verlangt: „(to) go“.</p>
       </div>
       <form class="card" data-submit="bulk">
-        <label><span class="small muted">Mehrere auf einmal – je Zeile „deutsch = englisch“</span>
-          <textarea name="text" rows="5" data-focus="bulk" placeholder="das Haus = house&#10;gehen = (to) go" spellcheck="false"></textarea></label>
+        <label><span class="small muted">Mehrere auf einmal – je Zeile „deutsch = englisch“, auf Wunsch mit „= Beispielsatz“</span>
+          <textarea name="text" rows="5" data-focus="bulk" placeholder="das Haus = house = This is my house.&#10;gehen = (to) go" spellcheck="false"></textarea></label>
         <button class="btn secondary" type="submit">Alle hinzufügen</button>
       </form>
       <button class="btn ghost danger-text" data-act="deleteLesson" data-id="${lesson.id}">${icon("trash")} Lektion löschen</button>`;
@@ -953,7 +1070,8 @@ class VokabeltrainerPanel extends HTMLElement {
           <div class="stats">
             <div class="stat"><b>${stats.today_correct}/${stats.daily_goal}</b><span>heute richtig</span></div>
             <div class="stat"><b>${stats.streak}</b><span>${stats.streak === 1 ? "Tag" : "Tage"} in Folge</span></div>
-            <div class="stat"><b>${stats.due}</b><span>fällig</span></div>
+            <div class="stat"><b>${stats.due}</b><span>heute fällig</span></div>
+            <div class="stat"><b>${stats.seen}/${stats.words}</b><span>begonnen</span></div>
             <div class="stat"><b>${stats.mastered}/${stats.words}</b><span>sicher gelernt</span></div>
             <div class="stat"><b>${stats.points}</b><span>Punkte</span></div>
           </div>
@@ -1043,12 +1161,21 @@ class VokabeltrainerPanel extends HTMLElement {
           <input name="daily_goal" type="number" min="1" max="200" value="${settings.daily_goal}" data-focus="goal"></label>
         <label><span>Vokabeln pro Runde</span>
           <input name="session_size" type="number" min="3" max="50" value="${settings.session_size}" data-focus="size"></label>
+        <label><span>Neue Wörter pro Tag</span>
+          <input name="new_per_day" type="number" min="0" max="100" value="${settings.new_per_day}" data-focus="newPerDay"></label>
+        <p class="muted small">Wiederholungen kommen immer zuerst. Reichen sie für das Tagesziel nicht aus, kommen so viele neue Wörter dazu, dass es erreichbar ist.</p>
         <label><span>Abfragerichtung</span>
           <select name="direction" data-focus="direction">${directions
             .map(([value, label]) => `<option value="${value}" ${settings.direction === value ? "selected" : ""}>${label}</option>`)
             .join("")}</select></label>
+        <label class="check"><input name="speak_examples" type="checkbox" ${settings.speak_examples ? "checked" : ""} data-focus="speakExamples">
+          <span>Beispielsätze vorlesen</span></label>
         <button class="btn primary" type="submit">Speichern</button>
       </form>
+      <div class="card stack">
+        <h2>So wird wiederholt</h2>
+        <p class="muted small">Nach jeder richtigen Antwort an einem fälligen Tag wächst der Abstand bis zur nächsten Abfrage: 1, 2, 4 und 7 Tage. Nach der fünften richtigen Antwort in Folge gilt das Wort als sicher gelernt und kommt nur noch nach 14, 30, 60 und zuletzt alle 120 Tage. Eine falsche Antwort setzt es an den Anfang zurück.</p>
+      </div>
       <div class="card stack">
         <h2>Sprache</h2>
         <p>Spracherkennung: ${speech.stt_entity ? esc(speech.stt_entity) : "nicht eingerichtet – Antworten werden getippt"}</p>

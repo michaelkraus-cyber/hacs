@@ -100,7 +100,7 @@ async def test_learning_round_over_websocket(hass, entry, hass_ws_client, hass_a
     admin = await call("admin/get")
     assert admin["redemptions"][0]["user_name"] == hass_admin_user.name
     assert admin["learners"][0]["stats"]["points"] == 5
-    assert admin["lessons"][0]["words"][0].keys() == {"id", "de", "en"}
+    assert admin["lessons"][0]["words"][0].keys() == {"id", "de", "en", "example"}
     await call("admin/redemption/resolve", redemption_id=redemption["id"], status="rejected")
     assert (await call("overview"))["stats"]["points"] == 55
 
